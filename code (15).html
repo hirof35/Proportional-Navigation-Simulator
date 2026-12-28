@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>Proportional Navigation Simulator</title>
+<style>
+  body { background: #0d1117; color: #c9d1d9; font-family: monospace; text-align: center; }
+  canvas { background: #010409; border: 1px solid #30363d; border-radius: 8px; display: block; margin: 12px auto; cursor: crosshair; }
+  .controls { display: inline-flex; gap: 16px; align-items: center; }
+</style>
+</head>
+<body>
+  <h3>Proportional Navigation (PN) — マウスでターゲットを誘導</h3>
+  <div class="controls">
+    <label>Gain N: <input id="gainSlider" type="range" min="1" max="6" step="0.5" value="3.5"><span id="gainVal">3.5</span></label>
+    <button id="resetBtn">Reset</button>
+    <span id="status">TRACKING</span>
+  </div>
+  <canvas id="c" width="840" height="440"></canvas>
+
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const gainSlider = document.getElementById('gainSlider');
+const gainVal = document.getElementById('gainVal');
+const resetBtn = document.getElementById('resetBtn');
+const statusEl = document.getElementById('status');
+
+const DT = 0.02;
+const MISSILE_SPEED = 250;
+const MAX_LAT_ACCEL = 460;
+const HIT_RADIUS = 12;
+
+let pointer = { x: 680, y: 140, active: false };
+let missile, target, prevLos, trailM, trailT, hit;
+
+function init() {
+  missile = { x: 80, y: 360, vx: 180, vy: -170 };
+  const len = Math.hypot(missile.vx, missile.vy);
+  missile.vx = (missile.vx / len) * MISSILE_SPEED;
+  missile.vy = (missile.vy / len) * MISSILE_SPEED;
+
+  target = { x: 680, y: 140, vx: -90, vy: 50 };
+  prevLos = null;
+  trailM = [{ x: missile.x, y: missile.y }];
+  trailT = [{ x: target.x, y: target.y }];
+  hit = false;
+  statusEl.textContent = 'TRACKING';
+}
+
+function normAngle(a) {
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
+canvas.addEventListener('mousemove', e => {
+  const r = canvas.getBoundingClientRect();
+  pointer.x = e.clientX - r.left;
+  pointer.y = e.clientY - r.top;
+  pointer.active = true;
+});
+canvas.addEventListener('mouseleave', () => { pointer.active = false; });
+gainSlider.addEventListener('input', () => { gainVal.textContent = gainSlider.value; });
+resetBtn.addEventListener('click', init);
+
+function step() {
+  const N = parseFloat(gainSlider.value);
+
+  if (!hit) {
+    if (pointer.active) {
+      target.vx = (pointer.x - target.x) * 3.0;
+      target.vy = (pointer.y - target.y) * 3.0;
+    } else {
+      target.vy = 70 * Math.sin(performance.now() * 0.0025);
+    }
+    target.x += target.vx * DT;
+    target.y += target.vy * DT;
+    if (target.y < 25 || target.y > canvas.height - 25) target.vy *= -1;
+    target.x = Math.max(25, Math.min(canvas.width - 25, target.x));
+    target.y = Math.max(25, Math.min(canvas.height - 25, target.y));
+    trailT.push({ x: target.x, y: target.y });
+
+    const dx = target.x - missile.x;
+    const dy = target.y - missile.y;
+    const dist = Math.hypot(dx, dy);
+
+    if (dist <= HIT_RADIUS) {
+      hit = true;
+      missile.x = target.x;
+      missile.y = target.y;
+      statusEl.textContent = 'HIT!';
+    } else {
+      const los = Math.atan2(dy, dx);
+      let losRate = 0;
+      if (prevLos !== null) {
+        losRate = normAngle(los - prevLos) / DT;
+      }
+      prevLos = los;
+
+      const rvx = target.vx - missile.vx;
+      const rvy = target.vy - missile.vy;
+      const closingSpeed = Math.max(50, -(dx * rvx + dy * rvy) / Math.max(dist, 1e-6));
+
+      let latMag = N * closingSpeed * losRate;
+      latMag = Math.max(-MAX_LAT_ACCEL, Math.min(MAX_LAT_ACCEL, latMag));
+
+      // LOS単位ベクトルの左法線 (-uy, ux)
+      const ux = dx / dist;
+      const uy = dy / dist;
+      const ax = -uy * latMag;
+      const ay = ux * latMag;
+
+      missile.vx += ax * DT;
+      missile.vy += ay * DT;
+      const spd = Math.hypot(missile.vx, missile.vy);
+      missile.vx = (missile.vx / spd) * MISSILE_SPEED;
+      missile.vy = (missile.vy / spd) * MISSILE_SPEED;
+
+      missile.x += missile.vx * DT;
+      missile.y += missile.vy * DT;
+      trailM.push({ x: missile.x, y: missile.y });
+    }
+  }
+
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  // ターゲット軌跡
+  ctx.strokeStyle = 'rgba(255, 166, 0, 0.6)';
+  ctx.setLineDash([4, 4]);
+  ctx.beginPath();
+  trailT.forEach((p, i) => i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y));
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // ミサイル軌跡
+  ctx.strokeStyle = '#38bdf8';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  trailM.forEach((p, i) => i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y));
+  ctx.stroke();
+
+  // LOSライン
+  ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(missile.x, missile.y);
+  ctx.lineTo(target.x, target.y);
+  ctx.stroke();
+
+  // ターゲット
+  ctx.fillStyle = '#ffa600';
+  ctx.beginPath();
+  ctx.arc(target.x, target.y, 7, 0, Math.PI * 2);
+  ctx.fill();
+
+  // ミサイル
+  ctx.fillStyle = hit ? '#f85149' : '#38bdf8';
+  ctx.beginPath();
+  ctx.arc(missile.x, missile.y, 6, 0, Math.PI * 2);
+  ctx.fill();
+
+  requestAnimationFrame(step);
+}
+
+init();
+step();
+</script>
+</body>
+</html>
